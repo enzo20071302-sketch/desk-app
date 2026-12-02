@@ -1,79 +1,59 @@
 // Hand-drawn canvas charts (no library). devicePixelRatio aware.
-const Charts = (() => {
-  function setup(cv) {
-    const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
-    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
-    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { g, w: r.width, h: r.height };
-  }
-  function line(cv, pts, start, marks, opts = {}) {
-    const { g, w, h } = setup(cv);
-    const top = 34, bot = h - 8;
+const Chart = {
+  fit(cv, h) {
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 340;
+    cv.style.height = h + 'px'; cv.width = w * dpr; cv.height = h * dpr;
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); return [g, w, h];
+  },
+  line(cv, pts, start, marks) {
+    const [g, w, h] = this.fit(cv, 220);
     g.clearRect(0, 0, w, h);
-    const vals = pts.map(p => p[1]).concat(start != null ? [start] : []);
-    if (!pts.length) {
-      const y = (top + bot) / 2;
-      g.strokeStyle = 'rgba(235,235,245,.3)'; g.setLineDash([4, 5]); g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-      g.setLineDash([]); g.fillStyle = 'rgba(235,235,245,.6)'; g.font = '15px -apple-system,system-ui'; g.textAlign = 'center';
-      g.fillText(opts.emptyText || 'Waiting for the first trade', w / 2, y - 12); return;
+    const ys = pts.map(p => p.value).filter(v => v != null);
+    if (!ys.length) {
+      g.setLineDash([4, 4]); g.strokeStyle = 'rgba(235,235,245,.3)'; g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+      g.setLineDash([]); g.fillStyle = 'rgba(235,235,245,.6)'; g.font = '15px -apple-system'; g.textAlign = 'center';
+      g.fillText('Waiting for the first trade', w / 2, h / 2 - 12); return;
     }
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
-    const t0 = Date.parse(pts[0][0]), t1 = Date.parse(pts[pts.length - 1][0]) || t0 + 1;
-    const X = t => pts.length < 2 ? w : (t - t0) / Math.max(1, t1 - t0) * w;
-    const Y = v => bot - (v - lo) / (hi - lo) * (bot - top);
-    if (start != null) {
-      g.strokeStyle = 'rgba(235,235,245,.3)'; g.setLineDash([4, 5]); g.beginPath();
-      g.moveTo(0, Y(start)); g.lineTo(w, Y(start)); g.stroke(); g.setLineDash([]);
-    }
-    const grad = g.createLinearGradient(0, top, 0, bot);
-    grad.addColorStop(0, 'rgba(0,211,90,.28)'); grad.addColorStop(1, 'rgba(0,211,90,0)');
-    g.beginPath(); pts.forEach((p, i) => { const x = X(Date.parse(p[0])), y = Y(p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
-    g.lineTo(X(Date.parse(pts[pts.length - 1][0])), bot); g.lineTo(X(t0), bot); g.closePath(); g.fillStyle = grad; g.fill();
-    g.beginPath(); pts.forEach((p, i) => { const x = X(Date.parse(p[0])), y = Y(p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    const lo = Math.min(...ys, start ?? ys[0]), hi = Math.max(...ys, start ?? ys[0]), pad = (hi - lo) * .15 || 1;
+    const t0 = pts[0].ts, t1 = pts[pts.length - 1].ts || t0 + 1;
+    const X = t => (t1 === t0 ? w : (t - t0) / (t1 - t0) * w), Y = v => h - 24 - (v - lo + pad) / (hi - lo + 2 * pad) * (h - 48);
+    if (start != null) { g.setLineDash([4, 4]); g.strokeStyle = 'rgba(235,235,245,.3)'; g.beginPath(); g.moveTo(0, Y(start)); g.lineTo(w, Y(start)); g.stroke(); g.setLineDash([]); }
+    const grd = g.createLinearGradient(0, 0, 0, h); grd.addColorStop(0, 'rgba(0,211,90,.28)'); grd.addColorStop(1, 'rgba(0,211,90,0)');
+    g.beginPath(); pts.forEach((p, i) => { if (p.value == null) return; i ? g.lineTo(X(p.ts), Y(p.value)) : g.moveTo(X(p.ts), Y(p.value)); });
     g.strokeStyle = '#00d35a'; g.lineWidth = 2; g.stroke();
-    // marks: never overlap, a later mark moves up a row
-    const rows = []; g.font = '600 11px -apple-system,system-ui'; g.textAlign = 'left';
-    (marks || []).filter(m => Date.parse(m.ts) >= t0).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)).forEach(m => {
-      const col = m.kind === 'bought' ? '#0a84ff' : m.kind === 'sold' ? '#00d35a' : '#ff453a';
-      const tw = g.measureText(m.label).width + 12; let x = Math.min(Math.max(0, X(Date.parse(m.ts)) - tw / 2), w - tw);
-      let row = 0; while ((rows[row] || -1e9) > x) row++; rows[row] = x + tw + 4;
-      const y = 2 + row * 18; if (y > top + 30) return;
-      g.fillStyle = col + '33'; g.beginPath(); g.roundRect ? g.roundRect(x, y, tw, 16, 8) : g.rect(x, y, tw, 16); g.fill();
-      g.fillStyle = col; g.fillText(m.label, x + 6, y + 12);
+    g.lineTo(X(t1), h); g.lineTo(X(t0), h); g.closePath(); g.fillStyle = grd; g.fill();
+    const rows = [];
+    (marks || []).forEach(m => {
+      if (m.ts < t0) return;
+      const x = X(m.ts), txt = m.kind === 'bought' ? m.title : m.value, col = m.kind === 'bought' ? '#0a84ff' : (m.kind === 'stopped' ? '#ff453a' : '#00d35a');
+      g.font = '600 11px -apple-system'; const tw = g.measureText(txt).width + 10;
+      let r = 0; while (rows[r] && rows[r] > x - tw / 2) r++; rows[r] = x + tw / 2;
+      const y = 4 + r * 18; g.fillStyle = col; g.beginPath(); g.roundRect(Math.max(0, x - tw / 2), y, tw, 16, 8); g.fill();
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(txt, Math.max(tw / 2, x), y + 12);
     });
-  }
-  function candles(cv, cs, exitLine) {
-    const { g, w, h } = setup(cv);
+  },
+  candles(cv, cs, lines) {
+    const [g, w, h] = this.fit(cv, 240);
     g.clearRect(0, 0, w, h);
-    const ph = h * 0.75, vh = h * 0.2;
-    if (!cs.length) { g.fillStyle = 'rgba(235,235,245,.6)'; g.font = '14px -apple-system'; g.textAlign = 'center'; g.fillText('No prices yet', w / 2, h / 2); return; }
-    let lo = Math.min(...cs.map(c => c.l)), hi = Math.max(...cs.map(c => c.h));
-    if (exitLine) { lo = Math.min(lo, exitLine); hi = Math.max(hi, exitLine); }
-    if (hi - lo < 1e-15) { hi *= 1.01; lo *= 0.99; }
-    const Y = v => 8 + (hi - v) / (hi - lo) * (ph - 16), bw = Math.max(2, w / Math.max(cs.length, 20) * 0.7), step = w / Math.max(cs.length, 20);
-    const vmax = Math.max(1, ...cs.map(c => c.v));
+    if (!cs.length) { g.fillStyle = 'rgba(235,235,245,.6)'; g.font = '15px -apple-system'; g.textAlign = 'center'; g.fillText('No prices yet', w / 2, h / 2); return; }
+    const vals = cs.flatMap(c => [c.h, c.l]).concat((lines || []).map(l => l.v).filter(Boolean));
+    const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * .1 || hi * .05 || 1;
+    const Y = v => 10 + (hi + pad - v) / (hi - lo + 2 * pad) * (h - 60), bw = Math.max(2, w / cs.length * .7);
+    const vmax = Math.max(...cs.map(c => c.v || 0)) || 1;
     cs.forEach((c, i) => {
-      const x = i * step + step / 2, col = c.c >= c.o ? '#00d35a' : '#ff453a';
+      const x = (i + .5) * w / cs.length, col = c.c >= c.o ? '#00d35a' : '#ff453a';
       g.strokeStyle = col; g.beginPath(); g.moveTo(x, Y(c.h)); g.lineTo(x, Y(c.l)); g.stroke();
       g.fillStyle = col; g.fillRect(x - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(1, Math.abs(Y(c.o) - Y(c.c))));
-      g.globalAlpha = .45; const vhh = c.v / vmax * vh; g.fillRect(x - bw / 2, h - vhh, bw, vhh); g.globalAlpha = 1;
+      g.globalAlpha = .35; const vh = (c.v || 0) / vmax * 40; g.fillRect(x - bw / 2, h - vh, bw, vh); g.globalAlpha = 1;
     });
-    if (exitLine) {
-      g.globalAlpha = 1; g.lineWidth = 1.5; g.strokeStyle = '#ff9f0a'; g.setLineDash([6, 4]); g.beginPath(); g.moveTo(0, Y(exitLine)); g.lineTo(w, Y(exitLine)); g.stroke(); g.setLineDash([]);
-      g.fillStyle = '#ff9f0a'; g.font = '600 11px -apple-system,system-ui,sans-serif'; g.textAlign = 'right'; g.fillText('Risk trailing stop', w - 4, Y(exitLine) - 5);
-    }
+    (lines || []).forEach(l => { if (!l.v) return; g.setLineDash([5, 4]); g.strokeStyle = l.c; g.beginPath(); g.moveTo(0, Y(l.v)); g.lineTo(w, Y(l.v)); g.stroke(); g.setLineDash([]);
+      g.fillStyle = l.c; g.font = '600 11px -apple-system'; g.textAlign = 'left'; g.fillText(l.t, 4, Y(l.v) - 4); });
+  },
+  ring(cv, score) {
+    const [g, w, h] = this.fit(cv, 64), r = 26, cx = w / 2, cy = h / 2;
+    g.lineWidth = 6; g.strokeStyle = '#2c2c2e'; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke();
+    if (score == null) return;
+    g.strokeStyle = score >= 70 ? '#00d35a' : '#ffd60a'; g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + score / 100 * 2 * Math.PI); g.stroke();
+    g.fillStyle = '#fff'; g.font = '600 17px -apple-system'; g.textAlign = 'center'; g.fillText(score, cx, cy + 6);
   }
-  function ring(cv, score, threshold) {
-    const { g, w, h } = setup(cv); const r = Math.min(w, h) / 2 - 8, cx = w / 2, cy = h / 2;
-    g.clearRect(0, 0, w, h); g.lineWidth = 10; g.lineCap = 'round';
-    g.strokeStyle = '#2c2c2e'; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
-    if (score != null) {
-      g.strokeStyle = score >= threshold ? '#00d35a' : '#ffd60a';
-      g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * score / 100); g.stroke();
-    }
-    g.fillStyle = '#fff'; g.font = '600 34px -apple-system,system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(score == null ? '–' : score, cx, cy);
-  }
-  return { line, candles, ring };
-})();
+};
